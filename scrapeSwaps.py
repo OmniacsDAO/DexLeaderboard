@@ -156,7 +156,18 @@ def parse_slice(blob: bytes):
                 elif len(nums) == 2:
                     token, usdc = nums
                 elif len(nums) == 1:
-                    token = nums[0]
+                    m = NUM.search(ch)
+                    if not m or m.start() == 0:
+                        bar.update(); continue         # malformed slice, skip
+                    tag = ch[m.start() - 1]
+                    if tag == 0x0C:                    # USDC only
+                        usdc = nums[0]
+                    elif tag == 0x12:                  # Token only
+                        token = nums[0]
+                    else:                              # unknown tag – fall back to old guess
+                        token = nums[0]
+                # elif len(nums) == 1:
+                    # token = nums[0]
             block, ts = tx_meta(tx)
             rpc_calls += 1
             bar.update()
