@@ -140,7 +140,6 @@ Feel free to extend or override.
 ## Contributing
 
 PRs welcome! Open issues for bugs or ideas.
-Please lint with **ruff** + **black** before pushing.
 
 ---
 
