@@ -18,8 +18,8 @@ Folder Layout
     ├── my_snapshot.csv
     └── …
 """
+
 from pathlib import Path
-import numpy as np
 import pandas as pd
 import streamlit as st
 from base64 import b64encode
@@ -27,8 +27,8 @@ from base64 import b64encode
 ###############################################################################
 # Config
 ###############################################################################
-LB_DIR      = Path(__file__).with_name("lbData")         # Folder with leaderboard CSVs
-LOGO_FILE   = Path(__file__).with_name("server_Icon.png")  # Logo shown top-left
+LB_DIR      = Path(__file__).with_name("lbData")
+LOGO_FILE   = Path(__file__).with_name("server_Icon.png")
 BADGE_DESCRIPTIONS = {
     "True Hodler":      "Never sold any tokens.",
     "Liquidity Legend": "Provided net positive liquidity to the pool.",
@@ -53,7 +53,6 @@ st.set_page_config(page_title="Token Leaderboard", layout="wide")
 # Sidebar – logo + file selector & filters
 ###############################################################################
 if LOGO_FILE.exists():
-    # Encode image → base64 so we can embed it in HTML
     encoded = b64encode(LOGO_FILE.read_bytes()).decode()
     st.sidebar.markdown(
         f"""
@@ -68,7 +67,6 @@ else:
 
 st.sidebar.title("Leaderboard Viewer")
 
-# 1) Pick a CSV from lbData --------------------------------------------------
 if not LB_DIR.exists():
     st.sidebar.error("📂 Folder 'lbData' not found next to the dashboard script.")
     st.stop()
@@ -79,10 +77,6 @@ if not csv_paths:
     st.stop()
 
 def pretty_name(path: Path) -> str:
-    """
-    Turn `blai_lb.csv` → `BLAI`, `iacs_lb.csv` → `IACS`,
-    `2025-07-16_leaderboard.csv` → `2025-07-16`, etc.
-    """
     stem = path.stem
     for suffix in ("_lb", "_leaderboard"):
         if stem.lower().endswith(suffix):
@@ -91,14 +85,18 @@ def pretty_name(path: Path) -> str:
     return stem.upper()
 
 display_names = [pretty_name(p) for p in csv_paths]
-
 default_idx = next((i for i, p in enumerate(csv_paths) if pretty_name(p) == "IACS"), 0)
+
+# Use session state to preserve selection
+if "selected_display" not in st.session_state:
+    st.session_state.selected_display = display_names[default_idx]
 
 selected_display = st.sidebar.selectbox(
     "Select leaderboard file",
     display_names,
-    index=default_idx,
+    index=display_names.index(st.session_state.selected_display)
 )
+st.session_state.selected_display = selected_display
 selected_path = csv_paths[display_names.index(selected_display)]
 
 ###############################################################################
@@ -106,7 +104,6 @@ selected_path = csv_paths[display_names.index(selected_display)]
 ###############################################################################
 @st.cache_data(show_spinner="Loading leaderboard…", ttl=600)
 def load_leaderboard(file_path: Path) -> pd.DataFrame:
-    """Load a leaderboard CSV and validate required columns."""
     if not file_path.exists():
         st.error(f"❌ File not found: {file_path.name}")
         st.stop()
@@ -117,11 +114,27 @@ def load_leaderboard(file_path: Path) -> pd.DataFrame:
     if missing:
         st.error(f"Missing columns in CSV: {', '.join(missing)}")
         st.stop()
+    
+    df.fillna({
+        "REAL_PROFIT_USD": 0,
+        "NET_TOKENS": 0,
+        "NET_LP_TOKENS": 0,
+        "TX_COUNT": 0,
+        "AVG_HOLD_DAYS": 0
+    }, inplace=True)
+    
+    # Ensure numeric types for calculations
+    for col in ["KARMA_SCORE", "REAL_PROFIT_USD", "NET_TOKENS", "NET_LP_TOKENS", "TX_COUNT", "AVG_HOLD_DAYS"]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+    
     return df
 
 lb: pd.DataFrame = load_leaderboard(selected_path)
 
-# 2) Filters -----------------------------------------------------------------
+###############################################################################
+# Filters
+###############################################################################
 min_score = st.sidebar.slider("Minimum Karma Score", 0, 100, 0,
                               help="Show only wallets with Karma ≥ this value")
 
@@ -131,9 +144,6 @@ badge_filter = st.sidebar.multiselect("Filter by Badge", options=all_badges)
 
 wallet_search = st.sidebar.text_input("Search wallet (prefix)")
 
-###############################################################################
-# Apply filters
-###############################################################################
 filtered = lb.copy()
 if min_score:
     filtered = filtered[filtered.KARMA_SCORE >= min_score]
@@ -147,15 +157,38 @@ if wallet_search:
 filtered = filtered.sort_values("KARMA_SCORE", ascending=False).reset_index(drop=True)
 
 ###############################################################################
+# Helper – numbers format
+###############################################################################
+def num_format(num):
+    num = float(num)
+    if abs(num) >= 1_000_000_000:
+        return f"{num/1_000_000_000:.1f}B"
+    elif abs(num) >= 1_000_000:
+        return f"{num/1_000_000:.1f}M"
+    elif abs(num) >= 1_000:
+        return f"{num/1_000:.1f}k"
+    else:
+        return f"{num:.0f}"
+
+###############################################################################
 # Main UI
 ###############################################################################
 st.title("🏅 Token Holder Leaderboard")
 
-col1, col2, col3 = st.columns(3)
-col1.metric("Wallets Displayed", len(filtered))
-col2.metric("Total Wallets", len(lb))
+col1, col2, col3, col4, col5 = st.columns(5)
+col1.metric("Wallets Displayed", f"{len(filtered):,}")
+col2.metric("Total Wallets", f"{len(lb):,}")
 col3.metric(
-    "Avg Karma (shown)", f"{filtered['KARMA_SCORE'].mean():.1f}" if not filtered.empty else "–",
+    "Avg Karma (shown)",
+    f"{filtered['KARMA_SCORE'].mean():.1f}" if not filtered.empty else "–"
+)
+col4.metric(
+    "Total Realised PnL ($)",
+    f"${num_format(filtered['REAL_PROFIT_USD'].sum())}"
+)
+col5.metric(
+    "Total Net Tokens",
+    num_format(filtered['NET_TOKENS'].sum())
 )
 
 main_cols = [c for c in [
@@ -163,17 +196,78 @@ main_cols = [c for c in [
     "REAL_PROFIT_USD", "AVG_HOLD_DAYS"
 ] if c in filtered.columns]
 
-st.dataframe(
-    filtered[main_cols],
-    column_config={
-        "KARMA_SCORE":     st.column_config.NumberColumn(label="Karma Score", format="%.1f"),
-        "REAL_PROFIT_USD": st.column_config.NumberColumn(label="Realised PnL ($)", format="$%.2f"),
-        "NET_TOKENS":      st.column_config.NumberColumn(format="%.0f"),
-        "NET_LP_TOKENS":   st.column_config.NumberColumn(format="%.0f"),
-    },
-    use_container_width=True,
-    height=600,
-)
+if filtered.empty:
+    st.warning("No wallets match the selected filters. Adjust filters or choose another CSV.")
+else:
+
+    # Conditional styling function
+    def style_row(row):
+        styles = []
+        for col in row.index:
+            if col == "REAL_PROFIT_USD":
+                try:
+                    val = float(row[col])
+                except:
+                    val = 0
+                if val > 0:
+                    styles.append("color: green")
+                elif val < 0:
+                    styles.append("color: red")
+                else:
+                    styles.append("")
+            elif row.name == 0:
+                styles.append("background-color: gold")
+            elif row.name == 1:
+                styles.append("background-color: silver")
+            elif row.name == 2:
+                styles.append("background-color: #cd7f32")  # Bronze
+            else:
+                styles.append("")
+        return styles
+
+    st.dataframe(
+        filtered[main_cols]
+            .style
+            .apply(style_row, axis=1)
+            .format({
+                "REAL_PROFIT_USD": "${:,.2f}",
+                "NET_TOKENS": "{:,.0f}",
+                "NET_LP_TOKENS": "{:,.0f}"
+            }),
+        use_container_width=True,
+        height=600,
+    )
+
+    # -----------------------------
+    # Top 5 Wallets Summary (under main table)
+    # -----------------------------
+    st.subheader("🏆 Top 5 Wallets Summary")
+    top5 = filtered.sort_values("REAL_PROFIT_USD", ascending=False).head(5).copy()
+    top5["REAL_PROFIT_USD"] = top5["REAL_PROFIT_USD"].apply(lambda x: f"${x:,.2f}")
+    top5["NET_TOKENS"] = top5["NET_TOKENS"].apply(lambda x: f"{x:,.0f}")
+    st.dataframe(
+        top5[["WALLET", "KARMA_SCORE", "REAL_PROFIT_USD", "NET_TOKENS"]],
+        use_container_width=True,
+        height=250,
+    )
+
+    # -----------------------------
+    # Badge Counts Table
+    # -----------------------------
+    st.subheader("🏅 Badge Counts")
+    all_badges_list = [badge for sublist in filtered["BADGES"].fillna("").str.split(", ") for badge in sublist if badge]
+    badge_counts = pd.Series(all_badges_list).value_counts().reset_index()
+    badge_counts.columns = ["Badge", "Wallet Count"]
+    st.dataframe(badge_counts, use_container_width=True, height=250)
+
+    # Download filtered CSV
+    csv = filtered.to_csv(index=False).encode()
+    st.download_button(
+        label="⬇️ Download Filtered Leaderboard CSV",
+        data=csv,
+        file_name=f"{selected_display}_filtered.csv",
+        mime="text/csv"
+    )
 
 with st.expander("Badge legend"):
     for badge, desc in BADGE_DESCRIPTIONS.items():
